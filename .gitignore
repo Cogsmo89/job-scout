@@ -1,0 +1,9 @@
+.env
+agent/.env
+runs/
+state/
+out/
+agent/inputs/
+agent/outputs/
+*.txt
+node_modules/

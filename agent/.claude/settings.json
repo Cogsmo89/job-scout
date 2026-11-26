@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash",
+      "WebFetch",
+      "WebSearch",
+      "Write(inputs/**)",
+      "Edit(inputs/**)",
+      "Write(.claude/**)"
+    ]
+  }
+}
