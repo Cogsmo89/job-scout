@@ -1,8 +1,10 @@
 // fetch.mjs: pull remote job feeds, normalize, filter for the profile, drop jobs already scored,
-// and write agent/inputs/candidates.json. No LLM, no keys.
+// and write agent/inputs/candidates.json. No LLM. Only optional key: JSEARCH_KEY in agent/.env (LinkedIn/Indeed/Glassdoor via JSearch).
+// Indeed is read from agent/inputs/indeed-raw.json, which indeed.mjs writes earlier in the run.
 // Exit 0 = candidates written, 3 = nothing new today, 1 = every source failed.
 import fs from 'node:fs';
 import path from 'node:path';
+import tls from 'node:tls';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -17,10 +19,14 @@ const PAY_DROP_BELOW = envNum('PAY_DROP_BELOW', 80000); // known pay ceiling und
 const OJ_DROP_BELOW = envNum('OJ_DROP_BELOW', 18000);   // onlinejobs.ph pays local rates, so it gets its own floor (~$1.5k/month)
 const UA ='job-scout/0.1 (daily job search script; one run per day)';
 const errors = [];
+try { process.loadEnvFile(p('agent', '.env')); } catch {}   // run.ps1/run.sh load it too; this covers `node fetch.mjs` alone
+// Also trust the OS certificate store: antivirus HTTPS scanning re-signs some sites, e.g. hn.algolia.com,
+// with its own root, which Node rejects by default (SELF_SIGNED_CERT_IN_CHAIN). Node < 22.15 lacks this API; skip there.
+try { tls.setDefaultCACertificates([...tls.getCACertificates('default'), ...tls.getCACertificates('system')]); } catch {}
 
-async function get(url, type = 'json') {
+async function get(url, type = 'json', headers = {}, ms = 25000) {
   try {
-    const r = await fetch(url, { headers: { 'User-Agent': UA, Accept: type === 'json' ? 'application/json' : '*/*' }, signal: AbortSignal.timeout(25000) });
+    const r = await fetch(url, { headers: { 'User-Agent': UA, Accept: type === 'json' ? 'application/json' : '*/*', ...headers }, signal: AbortSignal.timeout(ms) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return type === 'json' ? await r.json() : await r.text();
   } catch (e) { errors.push(`${url.split('?')[0]}: ${e.message}`); return null; }
@@ -272,6 +278,119 @@ async function n8nForum() {
   });
 }
 
+// Client requests on vendor Discourse forums (Make, Retell AI). These boards mix clients and freelancers
+// advertising, so drop "[For Hire]" titles and excerpts that open with a self-introduction ("Hi, I'm Leo, ...").
+const FORUMS = [
+  ['makeforum', 'https://community.make.com', 'hire-a-pro/50'],
+  ['retellforum', 'https://community.retellai.com', 'job-posts/42'],
+  ['retellforum', 'https://community.retellai.com', 'hire-a-pro/10'],
+];
+const SELF_PITCH = /^\W*(hi|hello|hey)?\W*(everyone|all|makers|there)?\W*(i['’]?m|i am|we['’]?re|we are)\s+(?!looking|seeking|hiring|searching|in need)/i;
+function parseForum(d, source, base) {
+  return (d?.topic_list?.topics || []).filter(t => !t.pinned && !/for hire/i.test(t.title) && !SELF_PITCH.test(text(t.excerpt || ''))).map(t => job({
+    source, sourceUrl: base, id: t.id, title: t.title.replace(/^\s*\[?hiring\]?\s*:?\s*/i, ''),
+    company: `${source.replace('forum', '')} forum poster`, url: `${base}/t/${t.slug}/${t.id}`, posted: t.created_at,
+    description: `${t.title} ${t.excerpt || ''}`,
+  }));
+}
+async function forums() {
+  return (await Promise.all(FORUMS.map(async ([s, base, cat]) => parseForum(await get(`${base}/c/${cat}.json`), s, base)))).flat();
+}
+
+// Freelancer.com public projects API (no key for reading). Bidding needs OAuth: never automate it.
+const FL_TERMS = ['n8n', 'make.com', 'zapier', 'gohighlevel', 'ai agent', 'voice agent', 'ai automation'];
+const FL_MIN_FIXED_USD = 500;   // shortcut: fixed-price gigs under $500 get 100+ bids and are not worth scoring; tune if too strict
+function parseFreelancer(d) {
+  return (d?.result?.projects || []).flatMap(p => {
+    const rate = p.currency?.exchange_rate || 1, b = p.budget || {};
+    const lo = (b.minimum || 0) * rate, hi = (b.maximum || b.minimum || 0) * rate;
+    if (p.type === 'fixed' && hi < FL_MIN_FIXED_USD) return [];
+    const hourly = p.type === 'hourly';
+    return job({
+      source: 'freelancer', sourceUrl: 'https://www.freelancer.com', id: p.id, title: p.title,
+      company: 'Freelancer.com client', url: `https://www.freelancer.com/projects/${p.seo_url}`, posted: p.time_submitted,
+      location: 'Worldwide (Freelancer.com)', type: hourly ? 'Contract, hourly' : 'Contract, fixed price',
+      pay: hourly ? pay(lo, hi, 'hour') : null,
+      // "USD", not "$": a fixed project budget is not a salary, and job() would read "$1500-3000" as monthly pay
+      payText: hourly ? `$${Math.round(lo)}-${Math.round(hi)}/hr` : `USD ${Math.round(lo)}-${Math.round(hi)} fixed price`,
+      description: `${p.description || p.preview_description || ''} (${p.bid_stats?.bid_count ?? 0} bids so far)`,
+    });
+  });
+}
+async function freelancer() {
+  const out = [];
+  for (const q of FL_TERMS) out.push(...parseFreelancer(await get(`https://www.freelancer.com/api/projects/0.1/projects/active/?query=${encodeURIComponent(q)}&limit=30&compact=true&full_description=true&job_details=true&sort_field=time_updated`)));
+  return out;
+}
+
+// JSearch (RapidAPI): Google for Jobs results, which include LinkedIn, Indeed and Glassdoor. Needs JSEARCH_KEY.
+// shortcut: free tier is a small monthly quota, so we rotate through a few queries (JSEARCH_QUERIES per day, default 2).
+const JS_QUERIES = [
+  ['n8n automation engineer remote', 'us'], ['AI automation engineer remote', 'us'], ['AI agent engineer remote', 'us'],
+  ['GoHighLevel automation specialist remote', 'us'], ['solutions engineer AI automation remote', 'us'],
+  ['AI automation engineer', 'ph'], ['n8n automation', 'ph'],
+];
+const JS_COUNTRY = { US: 'United States', PH: 'Philippines', CA: 'Canada', GB: 'United Kingdom', AU: 'Australia' };
+function parseJsearch(d) {
+  // JobLeads relabels EU-only jobs as "United States" with made-up pay (seen 2026-11-26): skip it.
+  return (Array.isArray(d?.data) ? d.data : d?.data?.jobs || []).filter(j => !/jobleads/i.test(`${j.job_publisher} ${j.job_apply_link}`)).map(j => {
+    const where = [j.job_city, j.job_state, JS_COUNTRY[j.job_country] || j.job_country].filter(Boolean).join(', ');
+    // JSearch tags remote jobs with the searched country, which is not a hiring restriction: send them as plain
+    // "Remote" so the agent judges eligibility from the description. On-site jobs keep their place.
+    const location = j.job_is_remote ? (j.job_country === 'PH' ? 'Remote, Philippines' : 'Remote') : where;
+    const usd = !j.job_salary_currency || /usd/i.test(j.job_salary_currency);
+    return job({
+      source: 'jsearch', sourceUrl: j.job_google_link || 'https://www.openwebninja.com/api/jsearch', id: j.job_id,
+      title: j.job_title, company: j.employer_name, url: j.job_apply_link, posted: j.job_posted_at_datetime_utc,
+      location, type: j.job_employment_type,
+      pay: usd && j.job_country !== 'PH' ? pay(j.job_min_salary, j.job_max_salary, j.job_salary_period) : null,
+      payText: j.job_min_salary || j.job_max_salary ? `${j.job_salary_currency || ''} ${j.job_min_salary || ''}-${j.job_max_salary || ''} ${j.job_salary_period || ''}`.trim() : '',
+      description: `${j.job_description || ''}${j.job_publisher ? ` (listed on ${j.job_publisher})` : ''}`,
+    });
+  });
+}
+async function jsearch() {
+  const key = process.env.JSEARCH_KEY;
+  if (!key) return [];
+  const n = Math.min(+process.env.JSEARCH_QUERIES || 2, JS_QUERIES.length);
+  const day = Math.floor(Date.now() / 864e5);
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const [q, country] = JS_QUERIES[(day * n + i) % JS_QUERIES.length];
+    const url = `https://jsearch.p.rapidapi.com/search-v2?query=${encodeURIComponent(q)}&country=${country}&num_pages=1&date_posted=week&remote_jobs_only=${country === 'us'}&work_from_home=${country === 'us'}`;
+    // 60 s: search-v2 takes 18-25+ s (timed out at 25 s on 2026-11-30). No retry: a timed-out call may still use quota.
+    out.push(...parseJsearch(await get(url, 'json', { 'X-RapidAPI-Key': key, 'X-RapidAPI-Host': 'jsearch.p.rapidapi.com' }, 60000)));
+  }
+  return out;
+}
+
+// Indeed: indeed.mjs saves the connector's raw markdown; parse it here. Job ids and short links change on every
+// search, so the id is company+title (the alt_key dedup and seen-check use the same pair).
+const IN_FIELD = (b, k) => (b.match(new RegExp(`\\*\\*${k}:\\*\\*\\s*(.*)`)) || [])[1]?.trim() || '';
+const IN_REMOTE = /^(remote|work from home|wfh)$/i;
+function parseIndeed(text, country = 'US') {
+  return String(text || '').split('**Job Title:**').slice(1).map(raw => {
+    const b = `**Job Title:**${raw}`;
+    const title = IN_FIELD(b, 'Job Title'), url = IN_FIELD(b, 'View Job URL');
+    let company = IN_FIELD(b, 'Company'); if (/^(none|n\/a)$/i.test(company)) company = '';
+    const where = IN_FIELD(b, 'Location'), type = IN_FIELD(b, 'Job Type').replace(/^n\/a$/i, '');
+    const comp = IN_FIELD(b, 'Compensation').replace(/^(n\/a|none)$/i, '');
+    const ph = country.toUpperCase() === 'PH';
+    // Same rule as JSearch: a remote US listing goes to the agent as plain "Remote"; a named city stays restricted.
+    const location = IN_REMOTE.test(where) ? (ph ? 'Remote, Philippines' : 'Remote') : `${where}${ph ? ', Philippines' : ', United States'}`;
+    return job({
+      source: 'indeed', sourceUrl: 'https://www.indeed.com', id: ct({ company, title }).replace(/\s+/g, '-'),
+      title, company, url, posted: IN_FIELD(b, 'Posted on') && `${IN_FIELD(b, 'Posted on')} UTC`, location, type, payText: comp,   // UTC: else GMT+8 midnight lands on the day before
+      description: `Indeed listing. Location: ${where || 'not stated'}. Job type: ${type || 'not stated'}. Compensation: ${comp || 'not stated'}.`,
+    });
+  }).filter(j => j.title && j.url);
+}
+function indeed() {
+  const raw = readJSON(p('agent', 'inputs', 'indeed-raw.json'), null);
+  if (!raw || raw.fetched !== new Date().toISOString().slice(0, 10)) return [];   // stale or missing: indeed.mjs failed today
+  return raw.results.flatMap(r => parseIndeed(r.text, r.country_code));
+}
+
 // ---------- filters ----------
 const ROLE = /automat|n8n|zapier|make\.com|integration|workflow|\bai\b|\bllm|\bagents?\b|agentic|gen ?ai|gpt|\brag\b|gohighlevel|highlevel|\bghl\b|solutions? (engineer|architect|consultant)|implementation|forward[- ]deployed|deployment engineer|customer engineer|voice|revops|chatbot|conversational|no-?code|low-?code|internal tools|prompt|support engineer|technical account manager|customer success (engineer|architect)|onboarding (engineer|specialist|manager)|developer (advocate|relations)|devrel|gtm (systems|ops|operations|engineer)|business systems|revenue operations|\bcrm\b|hubspot|marketing (ops|operations|automation)/i;
 const NOT_ROLE = /\bintern(ship)?\b|account executive|sales development|\b[sb]dr\b|recruit|accountant|counsel|attorney|lawyer|nurse|teacher|tutor|\btrainer\b|annotat|\brater\b|evaluator|customer (service|support) (agent|rep|representative|specialist)|call cent|real estate (agent|sales)|insurance agent|travel agent|\bvp\b|vice president|\bchief\b|director|talent pool|ai training|ai community|\btester\b|reasoning (expert|specialist)|\bqa\b|quality assurance|test automation|\bsdet\b|research|jailbreak|task design|network engineer|hardware|firmware|embedded|voice actor|it support|devsecops/i;
@@ -295,26 +414,32 @@ function locClass(j) {
   return 'restricted';   // names a specific country, region or city
 }
 
+// applied.json: companies or title phrases already applied to. Letters and digits only, so
+// "https://www.examplecompany.com" still matches "Example Company".
+const squash = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+const isApplied = (j, list) => { const t = squash(`${j.company} ${j.title}`); return list.some(a => squash(a) && t.includes(squash(a))); };
+
 // ---------- main ----------
-export { ROLE, NOT_ROLE, T_OPEN, T_REGION, locClass, payFromText, ojPay, parseOj, n8nForum };
+export { ROLE, NOT_ROLE, T_OPEN, T_REGION, locClass, payFromText, ojPay, parseOj, n8nForum, parseForum, parseFreelancer, parseJsearch, parseIndeed, isApplied };
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
 
 async function main() {
 const companies = readJSON(p('companies.json'), {});
 const seen = readJSON(p('state', 'seen.json'), {});
+const applied = readJSON(p('applied.json'), []);
 const today = new Date().toISOString().slice(0, 10);
 const cutoff = Date.now() - WINDOW_DAYS * 864e5;
 
 // ATS boards first: their pay and location data is the most reliable, so they win dedup.
 const batches = await Promise.all([
   ashby(companies.ashby || {}), greenhouse(companies.greenhouse || {}), lever(companies.lever || {}),
-  himalayas(), remoteok(), remotive(), wwr(), hn(), onlinejobs(), n8nForum(),
+  himalayas(), remoteok(), remotive(), wwr(), hn(), onlinejobs(), n8nForum(), forums(), freelancer(), jsearch(), indeed(),
 ]);
 const all = batches.flat();
 const counts = { fetched: all.length, by_source: {} };
 for (const j of all) counts.by_source[j.source] = (counts.by_source[j.source] || 0) + 1;
 
-const drop = { role: 0, location: 0, old: 0, low_pay: 0, duplicate: 0, already_seen: 0 };
+const drop = { role: 0, location: 0, old: 0, low_pay: 0, duplicate: 0, already_seen: 0, applied: 0 };
 const keys = new Set(), kept = [];
 for (const j of all) {
   const roleText = j.source === 'hn' ? `${j.title} ${j.description}` : j.title;
@@ -326,6 +451,7 @@ for (const j of all) {
   if (keys.has(j.key) || keys.has(j.alt_key)) { drop.duplicate++; continue; }
   keys.add(j.key); keys.add(j.alt_key);
   if (seen[j.key] || seen[j.alt_key]) { drop.already_seen++; continue; }
+  if (isApplied(j, applied)) { drop.applied++; continue; }
   kept.push(j);
 }
 

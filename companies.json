@@ -32,7 +32,14 @@
     "bland": "Bland AI",
     "arini": "Arini",
     "assorthealth": "Assort Health",
-    "chilipiper": "Chili Piper"
+    "chilipiper": "Chili Piper",
+    "uipath": "UiPath",
+    "clickup": "ClickUp",
+    "deepgram": "Deepgram",
+    "cohere": "Cohere",
+    "livekit": "LiveKit",
+    "level-ai": "Level AI",
+    "lorikeet": "Lorikeet"
   },
   "greenhouse": {
     "gitlab": "GitLab",
@@ -47,7 +54,8 @@
     "polyai": "PolyAI",
     "typeform": "Typeform",
     "calendly": "Calendly",
-    "salesloft": "Salesloft"
+    "salesloft": "Salesloft",
+    "cresta": "Cresta"
   },
   "lever": {
     "gohighlevel": "HighLevel",

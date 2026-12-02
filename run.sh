@@ -23,6 +23,8 @@ if ! claude auth status 2>/dev/null | grep -q '"loggedIn": true'; then
 fi
 [ -n "$PY" ] || { echo "python not found" >&2; exit 2; }
 
+node indeed.mjs   # Indeed via the claude.ai connector; best-effort, never fails the run
+export ENABLE_CLAUDEAI_MCP_SERVERS=false   # scoring needs no claude.ai connectors; connecting them uses up Indeed's rate limit
 node fetch.mjs; FX=$?
 cp agent/inputs/candidates.json "$RUN/" 2>/dev/null
 [ "$FX" = 3 ] && { status ok "No new jobs today."; node render.mjs --no-scores; echo "No new jobs today: $RUN"; exit 0; }

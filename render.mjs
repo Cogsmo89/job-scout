@@ -95,7 +95,7 @@ details summary{cursor:pointer;font-weight:600}a:focus-visible,input:focus-visib
 <section><h2>Pay not stated, worth checking</h2>${table(unknown, 'None right now.')}</section>
 <section><h2>onlinejobs.ph (local pay, $1.5k+/month or not stated)</h2>${table(oj, 'No onlinejobs.ph matches yet.')}</section>
 <details><summary>Everything else (${rest.length})</summary>${table(rest, 'None.')}</details>
-<p class="sub">Sources: Himalayas, RemoteOK, Remotive, We Work Remotely, Hacker News, onlinejobs.ph, n8n community forum, and company job boards (Ashby, Greenhouse, Lever). Each row links to its source.</p>
+<p class="sub">Sources: Himalayas, RemoteOK, Remotive, We Work Remotely, Hacker News, onlinejobs.ph, n8n, Make and Retell AI community forums, Freelancer.com, JSearch (when a key is set), Indeed (via the claude.ai connector, when available), and company job boards (Ashby, Greenhouse, Lever). Each row links to its source.</p>
 </main>
 <script>
 const KEY='jobscout:';

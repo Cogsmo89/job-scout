@@ -50,7 +50,10 @@ function Invoke-Claude([string]$Dir, [string]$Prompt, [string[]]$More) {
   return ($out -join "`n")
 }
 
-# 1. fetch job feeds (plain code, no LLM)
+# 1. Indeed via the claude.ai connector (best-effort; writes agent/inputs/indeed-raw.json), then the job feeds (plain code, no LLM)
+& node indeed.mjs
+# Scoring needs no claude.ai connectors; connecting them anyway uses up the Indeed connector's rate limit (-32429).
+$env:ENABLE_CLAUDEAI_MCP_SERVERS = 'false'
 & node fetch.mjs
 $fx = $LASTEXITCODE
 Copy-Item "$Agent\inputs\candidates.json" $Run -ErrorAction SilentlyContinue

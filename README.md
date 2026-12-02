@@ -32,7 +32,7 @@ If any check fails, the failure text is sent back to the agent. It rewrites the 
 
 ## Sources
 
-Himalayas, RemoteOK, Remotive, We Work Remotely, Hacker News "Who is hiring", onlinejobs.ph (public search page), the n8n community forum jobs category, and company boards on Ashby, Greenhouse and Lever. The company list is in `companies.json`.
+Himalayas, RemoteOK, Remotive, We Work Remotely, Hacker News "Who is hiring", onlinejobs.ph (public search page), the n8n community forum jobs category, the Make and Retell AI forums (hiring categories), Freelancer.com (public projects API), JSearch (LinkedIn, Indeed and Glassdoor listings, only when you set a key), Indeed (through the claude.ai connector, only when available), and company boards on Ashby, Greenhouse and Lever. The company list (57 boards) is in `companies.json`.
 
 ## Run it
 
@@ -51,6 +51,12 @@ Requirements: Node 18 or newer (uses built-in `fetch`; no npm packages), the [Cl
    Set `MODEL=sonnet` for a lighter model (default `opus`).
 3. Open `out/index.html`.
 
+Optional extras. A source with no setup is skipped, and the run goes on without it.
+
+- JSearch: put `JSEARCH_KEY=your-rapidapi-key` in `agent/.env` (git-ignored). The free tier is small, so it runs 2 queries a day.
+- Indeed: needs a Claude Code login with the claude.ai Indeed connector. `indeed.mjs` runs first and saves `agent/inputs/indeed-raw.json`. If it fails, Indeed is skipped.
+- Applied list: copy `applied.example.json` to `applied.json` and list companies or title phrases you already applied to. Matching jobs are dropped. `applied.json` is git-ignored.
+
 Run the steps by hand:
 
 ```
@@ -61,7 +67,7 @@ cd agent && claude -p "$(cat ../task.md)" \
 cd ..
 node validate.mjs <dir>              # <dir> holds inputs/candidates.json and outputs/; writes <dir>/grade.json
 node render.mjs                      # writes out/index.html
-node --test                          # unit tests for filters, pay parsing and the validator
+node --test                          # 11 self-checks: filters, pay parsing, source parsers, applied list and the validator
 ```
 
 Each run is saved under `runs/<timestamp>/`. State (seen jobs, 45-day history) is in `state/`. Both are git-ignored.

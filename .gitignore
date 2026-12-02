@@ -7,3 +7,4 @@ agent/inputs/
 agent/outputs/
 *.txt
 node_modules/
+applied.json
