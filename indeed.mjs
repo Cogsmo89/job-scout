@@ -30,9 +30,11 @@ function session(qs) {
     qs.map(q => JSON.stringify(q)).join('\n');
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'job-scout-indeed-'));   // empty: no project files for this call
   // Prompt on stdin and no shell, so its spaces and quotes reach claude intact.
-  const r = spawnSync('claude', ['-p', '--allowedTools', TOOL, '--model', 'haiku', '--output-format', 'stream-json', '--verbose'],
+  // --tools ToolSearch: no Bash/Read/Write, since Indeed results are untrusted text; ToolSearch loads the deferred connector tool.
+  const r = spawnSync('claude', ['-p', '--tools', 'ToolSearch', '--allowedTools', TOOL, '--model', 'haiku', '--output-format', 'stream-json', '--verbose'],
     { cwd, input: prompt, encoding: 'utf8', timeout: 300000, maxBuffer: 64 * 1024 * 1024 });
-  fs.rmSync(cwd, { recursive: true, force: true });
+  // Windows refuses to delete a folder a lingering child process still holds (EPERM); a leftover empty temp dir is harmless.
+  try { fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }); } catch {}
   const calls = {}, got = [];
   for (const line of String(r.stdout || '').split('\n')) {
     let m; try { m = JSON.parse(line); } catch { continue; }
