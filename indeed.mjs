@@ -50,6 +50,8 @@ function session(qs) {
   return got;
 }
 
+// A failed run must not leave the last good file: fetch.mjs would reread it when the UTC date still matches.
+fs.rmSync(OUT, { force: true });
 const same = (a, b) => a.search === b.search && a.country_code === b.country_code;
 let todo = QUERIES.map(([search, location, country_code]) => ({ search, location, country_code }));
 const results = [];
